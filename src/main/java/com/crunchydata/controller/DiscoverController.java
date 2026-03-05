@@ -177,7 +177,11 @@ public class DiscoverController {
             if (Boolean.parseBoolean(Props.getProperty("genReport", "false"))) {
                 String reportFile = Props.getProperty("reportFileName", "");
                 if (!reportFile.isEmpty()) {
-                    ReportController.appendDDLToReport(reportFile, missingTables, ddlText);
+                    if (reportFile.toLowerCase().endsWith(".sql")) {
+                        ReportController.generateDDLSQLReport(reportFile, missingTables, ddlText);
+                    } else {
+                        ReportController.appendDDLToReport(reportFile, missingTables, ddlText);
+                    }
                 }
             }
         } catch (Exception e) {

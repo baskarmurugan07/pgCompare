@@ -105,6 +105,39 @@ public class ReportController {
         }
     }
 
+    /**
+     * Generate a SQL file for DDL check (tables missing in target).
+     *
+     * @param filePath     SQL file path
+     * @param missingTables List of missing table info (schemaName, tableName)
+     * @param ddlText      Generated CREATE TABLE statements
+     */
+    public static void generateDDLSQLReport(String filePath, List<JSONObject> missingTables, String ddlText) {
+        LoggingUtils.write("info", THREAD_NAME, String.format("Generating DDL SQL report: %s", filePath));
+
+        try (FileWriter writer = new FileWriter(filePath)) {
+            writer.write("-- pgCompare DDL Report\n");
+            writer.write("-- Generated: " + new java.util.Date() + "\n");
+            writer.write("-- \n");
+            writer.write("-- Tables Missing in Target\n");
+            writer.write("-- " + "=".repeat(70) + "\n");
+            
+            for (JSONObject t : missingTables) {
+                writer.write(String.format("-- Schema: %s, Table: %s\n",
+                    t.optString("schemaName", ""),
+                    t.optString("tableName", "")));
+            }
+            
+            writer.write("-- " + "=".repeat(70) + "\n\n");
+            writer.write(ddlText);
+
+            LoggingUtils.write("info", THREAD_NAME, "DDL SQL report generated successfully");
+        } catch (IOException e) {
+            LoggingUtils.write("severe", THREAD_NAME,
+                String.format("Error generating DDL SQL report: %s", e.getMessage()));
+        }
+    }
+
     private static String escapeHtml(String s) {
         return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
     }
@@ -169,7 +202,12 @@ public class ReportController {
                 }
                 
                 if (context.isGenReport()) {
-                    generateCompleteReport(context, tablesProcessed, runResult, stats, isCheck);
+                    // Check if report filename ends with .sql
+                    if (context.getReportFileName().toLowerCase().endsWith(".sql")) {
+                        generateSQLReport(context.getReportFileName(), runResult, isCheck);
+                    } else {
+                        generateCompleteReport(context, tablesProcessed, runResult, stats, isCheck);
+                    }
                 }
             } else {
                 DisplayOperations.displayNoTablesMessage(isCheck);
@@ -416,6 +454,129 @@ public class ReportController {
                 createReportColumn("Primary Key", "pk", "left-align", false),
                 createReportColumn("SQL Statement", "sql", "left-align", false)
         ));
+    }
+
+    /**
+     * Generate SQL file containing only SQL fix statements.
+     *
+     * @param filePath SQL file path
+     * @param runResult JSON array containing results for each table
+     * @param isCheck Whether this was a recheck operation
+     */
+    public static void generateSQLReport(String filePath, JSONArray runResult, boolean isCheck) {
+        LoggingUtils.write("info", THREAD_NAME, String.format("Generating SQL report: %s", filePath));
+
+        try (FileWriter writer = new FileWriter(filePath)) {
+            // Write header comment
+            writer.write("-- pgCompare SQL Fix Statements\n");
+            writer.write("-- Generated: " + new java.util.Date() + "\n");
+            writer.write("-- \n");
+
+            if (!isCheck) {
+                // This is a compare operation, not a check operation
+                writer.write("-- NOTE: SQL fix statements are only generated during 'check' operations.\n");
+                writer.write("-- \n");
+                writer.write("-- To generate SQL fix statements:\n");
+                writer.write("--   1. First run: java -jar pgcompare.jar compare --batch 0\n");
+                writer.write("--   2. Then run:  java -jar pgcompare.jar check --batch 0 --report " + new java.io.File(filePath).getName() + "\n");
+                writer.write("-- \n");
+                writer.write("-- The check operation will re-validate out-of-sync rows and generate\n");
+                writer.write("-- INSERT, UPDATE, and DELETE statements to synchronize the databases.\n");
+                writer.write("-- \n");
+                
+                // Write summary of discrepancies found
+                writer.write("-- \n");
+                writer.write("-- Comparison Summary:\n");
+                writer.write("-- " + "=".repeat(70) + "\n");
+                
+                for (int i = 0; i < runResult.length(); i++) {
+                    JSONObject tableResult = runResult.getJSONObject(i);
+                    String tableName = tableResult.getString("tableName");
+                    int notEqual = tableResult.optInt("notEqual", 0);
+                    int missingSource = tableResult.optInt("missingSource", 0);
+                    int missingTarget = tableResult.optInt("missingTarget", 0);
+                    int totalDiscrepancies = notEqual + missingSource + missingTarget;
+                    
+                    if (totalDiscrepancies > 0) {
+                        writer.write(String.format("-- Table: %s\n", tableName));
+                        writer.write(String.format("--   Not Equal: %d\n", notEqual));
+                        writer.write(String.format("--   Missing Source: %d\n", missingSource));
+                        writer.write(String.format("--   Missing Target: %d\n", missingTarget));
+                        writer.write(String.format("--   Total Discrepancies: %d\n", totalDiscrepancies));
+                        writer.write("-- \n");
+                    }
+                }
+                
+                LoggingUtils.write("info", THREAD_NAME, 
+                    "SQL report created with instructions. Run 'check' operation to generate fix statements.");
+                return;
+            }
+
+            // This is a check operation - generate actual SQL fix statements
+            if (!"true".equals(com.crunchydata.config.Settings.Props.getProperty("fix"))) {
+                writer.write("-- WARNING: Fix mode is not enabled.\n");
+                writer.write("-- \n");
+                writer.write("-- To enable SQL fix generation, add 'fix = true' to pgcompare.properties\n");
+                writer.write("-- or set environment variable PGCOMPARE_FIX=true\n");
+                writer.write("-- \n");
+                LoggingUtils.write("warning", THREAD_NAME, 
+                    "SQL report generation requires fix mode enabled. Set fix=true in properties.");
+                return;
+            }
+
+            writer.write("-- WARNING: Review these statements carefully before execution\n");
+            writer.write("-- \n\n");
+
+            int totalStatements = 0;
+
+            // Process each table's results
+            for (int i = 0; i < runResult.length(); i++) {
+                JSONObject tableResult = runResult.getJSONObject(i);
+                
+                if (tableResult.has("checkResult")) {
+                    JSONObject checkResult = tableResult.getJSONObject("checkResult");
+                    
+                    if (checkResult.has("fixSQL")) {
+                        String tableName = tableResult.getString("tableName");
+                        JSONArray fixSQLArray = checkResult.getJSONArray("fixSQL");
+                        int count = checkResult.optInt("fixSQLCount", 0);
+
+                        if (count > 0) {
+                            // Write table section header
+                            writer.write("-- " + "=".repeat(70) + "\n");
+                            writer.write(String.format("-- Table: %s (%d statements)\n", tableName, count));
+                            writer.write("-- " + "=".repeat(70) + "\n\n");
+
+                            // Write each SQL statement
+                            for (int j = 0; j < fixSQLArray.length(); j++) {
+                                JSONObject fixEntry = fixSQLArray.getJSONObject(j);
+                                String pk = fixEntry.getString("pk");
+                                String sql = fixEntry.getString("sql");
+
+                                writer.write(String.format("-- Primary Key: %s\n", pk));
+                                writer.write(sql);
+                                writer.write("\n\n");
+                            }
+
+                            totalStatements += count;
+                        }
+                    }
+                }
+            }
+
+            // Write footer
+            writer.write("-- " + "=".repeat(70) + "\n");
+            writer.write(String.format("-- Total SQL Statements: %d\n", totalStatements));
+            writer.write("-- " + "=".repeat(70) + "\n");
+
+            LoggingUtils.write("info", THREAD_NAME, 
+                String.format("SQL report generated successfully with %d statements", totalStatements));
+
+        } catch (IOException e) {
+            LoggingUtils.write("severe", THREAD_NAME,
+                    String.format("Error generating SQL report: %s", e.getMessage()));
+            throw new RuntimeException("Failed to generate SQL report", e);
+        }
     }
 
     /**
