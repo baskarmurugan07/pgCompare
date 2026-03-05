@@ -405,6 +405,8 @@ public interface RepoSQLConstants {
 
     String SQL_REPO_DCTABLE_SELECT_BYNAME = "SELECT tid FROM dc_table WHERE table_alias = lower(?) AND pid=?";
 
+    String SQL_REPO_DCTABLE_SELECT_ALIASES_BYPID = "SELECT table_alias FROM dc_table WHERE pid=?";
+
     String SQL_REPO_DC_COPY_TABLE = "SELECT dc_copy_table(?, ?, ?)";
 
     //

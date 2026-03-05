@@ -70,6 +70,46 @@ public class ReportController {
     }
 
     /**
+     * Generate an HTML report for DDL check (tables missing in target).
+     *
+     * @param filePath     HTML file path
+     * @param missingTables List of missing table info (schemaName, tableName)
+     * @param ddlText      Generated CREATE TABLE statements
+     */
+    public static void appendDDLToReport(String filePath, List<JSONObject> missingTables, String ddlText) {
+        LoggingUtils.write("info", THREAD_NAME, String.format("Generating DDL report: %s", filePath));
+
+        try (FileWriter writer = new FileWriter(filePath)) {
+            writeHtmlHeader(writer, "pgCompare - DDL Check (Tables Missing in Target)");
+
+            writer.write("<h2>Tables Missing in Target</h2>");
+            writer.write("<p>These tables exist in source but not in target. Generated CREATE TABLE statements below.</p>");
+            writer.write("<table><tr><th>Schema</th><th>Table</th></tr>");
+            for (JSONObject t : missingTables) {
+                writer.write(String.format("<tr><td>%s</td><td>%s</td></tr>",
+                    escapeHtml(t.optString("schemaName", "")),
+                    escapeHtml(t.optString("tableName", ""))));
+            }
+            writer.write("</table>");
+
+            writer.write("<h2>Generated DDL</h2>");
+            writer.write("<pre style='background:#f5f5f5;padding:1em;overflow:auto;'>");
+            writer.write(escapeHtml(ddlText));
+            writer.write("</pre>");
+
+            writeHtmlFooter(writer);
+            LoggingUtils.write("info", THREAD_NAME, "DDL report generated successfully");
+        } catch (IOException e) {
+            LoggingUtils.write("severe", THREAD_NAME,
+                String.format("Error generating DDL report: %s", e.getMessage()));
+        }
+    }
+
+    private static String escapeHtml(String s) {
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
+    }
+
+    /**
      * Generate complete report with job summary and table results.
      *
      * @param context Application context

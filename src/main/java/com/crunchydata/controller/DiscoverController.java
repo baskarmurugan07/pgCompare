@@ -16,17 +16,25 @@
 package com.crunchydata.controller;
 
 import com.crunchydata.service.ColumnDiscoveryService;
+import com.crunchydata.service.DDLGeneratorService;
 import com.crunchydata.core.database.SQLExecutionHelper;
 import com.crunchydata.util.LoggingUtils;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 import javax.sql.rowset.CachedRowSet;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Properties;
+import java.util.Set;
 
+import static com.crunchydata.config.Settings.Props;
 import static com.crunchydata.config.sql.RepoSQLConstants.*;
 import static com.crunchydata.service.TableDiscoveryService.discoverTables;
+import static com.crunchydata.service.TableDiscoveryService.getDatabaseTables;
+import static com.crunchydata.util.ColumnMetadataUtils.getColumns;
 
 public class DiscoverController {
 
@@ -94,6 +102,87 @@ public class DiscoverController {
 
         // Clear Incomplete Map
         clearIncompleteMappings(connRepo, pid);
+
+        // DDL check: report tables missing in target and generate CREATE TABLE statements
+        if (Boolean.parseBoolean(Props.getProperty("ddl", "false"))) {
+            discoverMissingTablesAndGenerateDDL(Props, pid, table, connRepo, connSource);
+        }
+    }
+
+    /**
+     * Finds tables that exist in source but not in target, and generates CREATE TABLE DDL.
+     */
+    private static void discoverMissingTablesAndGenerateDDL(Properties props, Integer pid, String table,
+                                                            Connection connRepo, Connection connSource) {
+        try {
+            Set<String> targetTableAliases = new HashSet<>();
+            ArrayList<Object> binds = new ArrayList<>();
+            binds.add(pid);
+            try (CachedRowSet crs = SQLExecutionHelper.simpleSelect(connRepo, SQL_REPO_DCTABLE_SELECT_ALIASES_BYPID, binds)) {
+                while (crs.next()) {
+                    targetTableAliases.add(crs.getString("table_alias").toLowerCase());
+                }
+            }
+
+            String sourcePlatform = props.getProperty("source-type");
+            String sourceSchema = props.getProperty("source-schema");
+            String targetSchema = props.getProperty("target-schema", sourceSchema);
+
+            JSONArray sourceTables = getDatabaseTables(sourcePlatform, connSource, sourceSchema, table);
+            ArrayList<JSONObject> missingTables = new ArrayList<>();
+
+            for (int i = 0; i < sourceTables.length(); i++) {
+                JSONObject t = sourceTables.getJSONObject(i);
+                String tableName = t.getString("tableName");
+                if (!targetTableAliases.contains(tableName.toLowerCase())) {
+                    missingTables.add(t);
+                }
+            }
+
+            if (missingTables.isEmpty()) {
+                LoggingUtils.write("info", THREAD_NAME, "DDL check: No tables missing in target");
+                return;
+            }
+
+            LoggingUtils.write("info", THREAD_NAME,
+                String.format("DDL check: Found %d table(s) in source missing from target", missingTables.size()));
+
+            StringBuilder ddlOutput = new StringBuilder();
+            ddlOutput.append("-- Tables missing in target - generated CREATE TABLE statements\n");
+            ddlOutput.append("-- Review and adjust types as needed before applying to target\n\n");
+
+            for (JSONObject tbl : missingTables) {
+                String schemaName = tbl.getString("schemaName");
+                String tableName = tbl.getString("tableName");
+                LoggingUtils.write("info", THREAD_NAME, String.format("  Generating DDL for: %s.%s", schemaName, tableName));
+
+                JSONArray columns = getColumns(props, connSource, schemaName, tableName, "source");
+                if (columns.length() == 0) {
+                    LoggingUtils.write("warning", THREAD_NAME, String.format("  No columns found for %s.%s, skipping", schemaName, tableName));
+                    continue;
+                }
+
+                String createTable = DDLGeneratorService.generateCreateTable(props, targetSchema, tableName, columns);
+                if (createTable != null) {
+                    ddlOutput.append(createTable).append("\n\n");
+                }
+            }
+
+            String ddlText = ddlOutput.toString();
+            LoggingUtils.write("info", THREAD_NAME, "DDL output:");
+            for (String line : ddlText.split("\n")) {
+                LoggingUtils.write("info", THREAD_NAME, "  " + line);
+            }
+
+            if (Boolean.parseBoolean(Props.getProperty("genReport", "false"))) {
+                String reportFile = Props.getProperty("reportFileName", "");
+                if (!reportFile.isEmpty()) {
+                    ReportController.appendDDLToReport(reportFile, missingTables, ddlText);
+                }
+            }
+        } catch (Exception e) {
+            LoggingUtils.write("severe", THREAD_NAME, String.format("DDL check failed: %s", e.getMessage()));
+        }
     }
 
     /**

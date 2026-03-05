@@ -85,6 +85,7 @@ public class CommandLineParser {
             }
 
             Props.setProperty("fix", String.valueOf(cmd.hasOption("fix")));
+            Props.setProperty("ddl", String.valueOf(cmd.hasOption("ddl")));
 
             Integer batchParameter = (cmd.hasOption("batch")) ?
                     Integer.parseInt(cmd.getOptionValue("batch")) :
@@ -113,6 +114,7 @@ public class CommandLineParser {
         // Define all valid options - using builder pattern without deprecated Option.builder()
         options.addOption(new Option("b", "batch", true, "Batch Number"));
         options.addOption(new Option("h", "help", false, "Usage and help"));
+        options.addOption(new Option("d", "ddl", false, "Check for tables missing in target and generate CREATE TABLE DDL (use with discover)"));
         options.addOption(new Option("f", "fix", false, "Generate SQL to fix out of sync issue (experimental, use with caution)"));
         options.addOption(new Option("p", "project", true, "Project ID"));
         options.addOption(new Option("r", "report", true, "Generate report"));
@@ -136,6 +138,7 @@ public class CommandLineParser {
         System.out.println("   discover      Discover tables and columns");
         System.out.println("   init          Initialize the repository database");
         System.out.println("Options:");
+        System.out.println("   -d|--ddl      With discover: report tables missing in target and generate CREATE TABLE DDL");
         System.out.println("   -b|--batch <batch nbr>");
         System.out.println("   -p|--project Project ID");
         System.out.println("   -r|--report <file> Create html report of compare");
